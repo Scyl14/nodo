@@ -3,6 +3,7 @@
 # The console uses the network card the PC already has.
 # A Wi-Fi access point is optional, and only if you say yes.
 set -euo pipefail
+export PATH="/usr/local/sbin:/usr/sbin:/sbin:${PATH:-/usr/bin:/bin}"
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 YES=0
@@ -164,7 +165,11 @@ EOF
   systemctl daemon-reload || true
   systemctl enable nodo-portal.service nginx >/dev/null 2>&1 || true
   systemctl restart nodo-portal.service || true
-  nginx -t && systemctl reload nginx || systemctl restart nginx || true
+  if [[ -x /usr/sbin/nginx ]]; then
+    /usr/sbin/nginx -t && systemctl reload nginx || systemctl restart nginx || true
+  else
+    say "warning: nginx is not installed, so the console is not on port 80 yet."
+  fi
 }
 
 install_kiosk_unit() {
@@ -402,7 +407,7 @@ export DEBIAN_FRONTEND=noninteractive
 apt-get update
 apt-get install -y \
   ca-certificates curl git python3 python3-venv python3-pip \
-  iw iproute2 nginx build-essential cmake pkg-config \
+  iw iproute2 nginx cage build-essential cmake pkg-config \
   rtl-sdr bluez wireless-regdb
 
 if apt-cache show llama.cpp >/dev/null 2>&1; then
@@ -803,10 +808,14 @@ else
 fi
 
 systemctl daemon-reload
-nginx -t
-systemctl enable nginx nodo-portal.service
-systemctl restart nodo-portal.service
-systemctl restart nginx
+if [[ -x /usr/sbin/nginx ]]; then
+  /usr/sbin/nginx -t
+  systemctl enable nginx nodo-portal.service
+  systemctl restart nodo-portal.service
+  systemctl restart nginx
+else
+  say "warning: nginx is missing. apt-get install -y nginx"
+fi
 systemctl enable --now nodo-mesh.timer
 install_mesh_unit
 install_bitchat_unit

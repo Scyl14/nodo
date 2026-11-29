@@ -88,45 +88,8 @@ for name in sys.argv[1:]:
     open(dest + ".done", "w").close()
     print(f"fetched {name}", flush=True)
 PY
-python3 - <<'PY'
-import socket
-from pathlib import Path
-path = Path("library/fetch_manuals.py")
-text = path.read_text()
-old = '"curl", "-L", "--fail", "-sS", "-A", UA, "--retry", "3", "-o", dest, src'
-new = '"curl", "-L", "--fail", "-sS", "-A", UA, "--retry", "1", "--connect-timeout", "15", "--max-time", "180", "-o", dest, src'
-if old not in text:
-    if "--connect-timeout" not in text:
-        raise SystemExit("fetch_manuals.py changed; the timeout patch does not match.")
-else:
-    text = text.replace(old, new, 1)
-needle = "for n, (group, title, url) in enumerate(MANUALS):\n"
-insert = '''def host_resolves(url):
-    host = url.split("/")[2]
-    if host in host_resolves.cache:
-        return host_resolves.cache[host]
-    try:
-        socket.getaddrinfo(host, 443)
-        ok = True
-    except OSError:
-        ok = False
-        print(f"skip {host}: this network cannot resolve it", flush=True)
-    host_resolves.cache[host] = ok
-    return ok
-host_resolves.cache = {}
-
-'''
-if "def host_resolves" not in text:
-    text = text.replace("import subprocess", "import socket\nimport subprocess", 1)
-    text = text.replace(needle, insert + needle, 1)
-    text = text.replace(
-        "for src in filter(None, (url, FALLBACK.get(url))):",
-        "for src in filter(None, (url, FALLBACK.get(url))):\n        if not host_resolves(src):\n            continue",
-        1,
-    )
-path.write_text(text)
-PY
-python3 library/fetch_manuals.py || printf 'warning: the manuals were not fetched\n'
+git -C /opt/nodo/survival-llm checkout -- library/fetch_manuals.py || true
+.venv/bin/python library/fetch_manuals.py || printf 'warning: the manuals were not fetched\n'
 python3 - <<'PY'
 import json, os, subprocess
 root = "library.noindex/raw/manuals/us-gov"
@@ -175,7 +138,7 @@ for name, title, url, page in mirrors:
 with open(manifest_path, "w") as handle:
     json.dump(manifest, handle, indent=1)
 PY
-python3 library/fetch_risk.py || printf 'warning: the risk notes were not fetched\n'
+.venv/bin/python library/fetch_risk.py || printf 'warning: the risk notes were not fetched\n'
 
 install -d -m 0755 /var/lib/nodo/library
 if [[ "$choice" == "everything" ]]; then
