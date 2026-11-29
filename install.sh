@@ -577,24 +577,19 @@ if [[ "$model" != "skip" ]]; then
   fi
 fi
 
-llama_bin=""
-if command -v llama-server >/dev/null 2>&1; then
-  llama_bin="$(command -v llama-server)"
+llama_bin="/opt/nodo/llama/llama-server"
+if [[ ! -x "$llama_bin" ]]; then
+  say "Installing the local model server. This is a small program, not the model."
+  fetch "https://github.com/ggml-org/llama.cpp/releases/download/b12845/llama-b12845-bin-ubuntu-x64.tar.gz" /opt/nodo/src/llama-b12845.tar.gz
+  if [[ -s /opt/nodo/src/llama-b12845.tar.gz ]]; then
+    rm -rf /opt/nodo/llama-b12845
+    tar -xzf /opt/nodo/src/llama-b12845.tar.gz -C /opt/nodo
+    ln -sfn /opt/nodo/llama-b12845 /opt/nodo/llama
+  fi
 fi
-if [[ -z "$llama_bin" && "$model" != "skip" ]]; then
-  say "Debian has no llama-server package. Building llama.cpp."
-  if [[ ! -d /opt/nodo/src/llama.cpp/.git ]]; then
-    git clone --depth 1 https://github.com/ggml-org/llama.cpp.git /opt/nodo/src/llama.cpp
-  fi
-  cmake_args=(-B /opt/nodo/src/llama.cpp/build -S /opt/nodo/src/llama.cpp)
-  if [[ "$gpu" == "nvidia" ]]; then
-    cmake_args+=(-DGGML_CUDA=ON)
-  else
-    cmake_args+=(-DGGML_CUDA=OFF)
-  fi
-  cmake "${cmake_args[@]}"
-  cmake --build /opt/nodo/src/llama.cpp/build --target llama-server -j"$(nproc)"
-  llama_bin="/opt/nodo/src/llama.cpp/build/bin/llama-server"
+if [[ ! -x "$llama_bin" ]]; then
+  llama_bin=""
+  say "warning: the model server was not installed."
 fi
 
 if [[ "$library" != "skip" ]]; then
@@ -676,6 +671,7 @@ After=network.target
 
 [Service]
 Type=simple
+WorkingDirectory=/opt/nodo/llama
 EnvironmentFile=/etc/nodo/nodo.env
 ExecStart=${llama_bin} -m /var/lib/nodo/models/active.gguf --host 127.0.0.1 --port 8081 -c 4096 ${gpu_args}
 Restart=on-failure
@@ -829,6 +825,21 @@ fi
 if [[ -n "$llama_bin" && -e /var/lib/nodo/models/active.gguf ]]; then
   systemctl enable nodo-llm.service
   systemctl restart nodo-llm.service || say "warning: the model service did not start. journalctl -u nodo-llm"
+  ready=0
+  for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do
+    if curl -sf --max-time 2 http://127.0.0.1:8081/health >/dev/null; then
+      ready=1
+      break
+    fi
+    sleep 5
+  done
+  if [[ "$ready" -eq 1 ]]; then
+    say "The model is running."
+  else
+    say "warning: the model is not answering yet. journalctl -u nodo-llm --no-pager -n 30"
+  fi
+else
+  say "warning: the model file is not on disk, so the chat cannot answer."
 fi
 if [[ "$do_wifi" -eq 1 ]]; then
   systemctl restart nodo-wifi.service || say "warning: the Wi-Fi access point did not start."

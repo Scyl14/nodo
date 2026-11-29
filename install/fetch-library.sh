@@ -20,7 +20,6 @@ python3 -m venv /opt/nodo/survival-llm/.venv
 
 zims=(
   wikipedia_en_medicine
-  wikem_en_all
   appropedia_en_all
   medlineplus.gov_en_all
   nhs.uk_en_medicines
@@ -80,9 +79,11 @@ for name in sys.argv[1:]:
         print(f"already fetched {name}", flush=True)
         continue
     print(f"downloading {name}", flush=True)
-    result = subprocess.run(["curl", "-L", "--fail", "-C", "-", "--retry", "3", "--connect-timeout", "30", "-o", dest, url])
-    if result.returncode != 0:
+    result = subprocess.run(["curl", "-L", "--fail", "--retry", "5", "--retry-delay", "5", "--connect-timeout", "30", "-C", "-", "-o", dest, url])
+    if result.returncode != 0 or not os.path.isfile(dest) or os.path.getsize(dest) < 1000000:
         print(f"warning: {name} failed, continuing", flush=True)
+        if os.path.isfile(dest) and os.path.getsize(dest) < 1000000:
+            os.remove(dest)
         continue
     open(dest + ".done", "w").close()
     print(f"fetched {name}", flush=True)
@@ -186,4 +187,8 @@ if [[ ! -f /var/lib/nodo/library/index.sqlite ]]; then
   printf 'The index was not written to /var/lib/nodo/library/index.sqlite\n' >&2
   exit 1
 fi
-printf 'Library ready. Reload the Library tab.\n'
+docs="$(python3 -c 'import sqlite3; print(sqlite3.connect("/var/lib/nodo/library/index.sqlite").execute("select count(*) from docs").fetchone()[0])')"
+printf 'Library ready. %s texts are in the index.\n' "$docs"
+if [[ "$docs" -lt 30 ]]; then
+  printf 'warning: only %s texts were indexed. The large files did not all arrive.\n' "$docs" >&2
+fi
