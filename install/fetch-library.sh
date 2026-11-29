@@ -126,6 +126,54 @@ if "def host_resolves" not in text:
 path.write_text(text)
 PY
 python3 library/fetch_manuals.py || printf 'warning: the manuals were not fetched\n'
+python3 - <<'PY'
+import json, os, subprocess
+root = "library.noindex/raw/manuals/us-gov"
+os.makedirs(root, exist_ok=True)
+# Same public-domain manuals, from Internet Archive, because armypubs.army.mil does not resolve here.
+mirrors = [
+    ("atp-3-50.21.pdf", "US Army ATP 3-50.21: Survival (September 2018)",
+     "https://archive.org/download/atp-3-50.21-survival-sep-2018/ATP%203-50.21%20Survival%20Sep%202018.pdf",
+     "https://archive.org/details/atp-3-50.21-survival-sep-2018"),
+    ("atp-4-02.11.pdf", "US Army ATP 4-02.11: Casualty Response and Tactical Combat Casualty Care (March 2026)",
+     "https://archive.org/download/army-techniques-publication-for-casualty-response-tactical-combat-casualty-care-/Army%20Techniques%20Publication%20for%20Casualty%20Response%2C%20Tactical%20Combat%20Casualty%20Care%20and%20First%20Aid%20-%20ATP%204-02.11%20%28March%202026%29.pdf",
+     "https://archive.org/details/army-techniques-publication-for-casualty-response-tactical-combat-casualty-care-"),
+    ("tc-21-3.pdf", "US Army TC 21-3: Soldier's Handbook for Cold-Weather Operations and Survival",
+     "https://archive.org/download/soldiers-handbook-for-individual-operations-and-survival-in-cold-weather-areas-tc-21-3/Soldier%27s%20Handbook%20for%20Individual%20Operations%20and%20Survival%20in%20Cold-Weather%20Areas%20-%20TC%2021-3.pdf",
+     "https://archive.org/details/soldiers-handbook-for-individual-operations-and-survival-in-cold-weather-areas-tc-21-3"),
+    ("fm-4-25.12.pdf", "US Army FM 4-25.12: Unit Field Sanitation Team (2002)",
+     "https://archive.org/download/FM4-25x12/FM4-25x12.pdf",
+     "https://archive.org/details/FM4-25x12"),
+    ("tbmed577.pdf", "US Army TB MED 577: Sanitary Control of Field Water Supplies",
+     "https://archive.org/download/ost-military-medical-tbmed577/tbmed577.pdf",
+     "https://archive.org/details/ost-military-medical-tbmed577"),
+    ("tbmed507.pdf", "US Army TB MED 507: Heat Stress Control and Heat Casualty Management",
+     "https://archive.org/download/ost-military-medical-tbmed507/tbmed507.pdf",
+     "https://archive.org/details/ost-military-medical-tbmed507"),
+]
+license = "U.S. government work, public domain (17 U.S.C. 105)"
+manifest_path = os.path.join(root, "manifest.json")
+try:
+    manifest = json.load(open(manifest_path))
+except (OSError, json.JSONDecodeError):
+    manifest = []
+have = {item.get("title") for item in manifest}
+for name, title, url, page in mirrors:
+    dest = os.path.join(root, name)
+    good = os.path.exists(dest) and open(dest, "rb").read(4) == b"%PDF"
+    if not good:
+        print(f"downloading {title}", flush=True)
+        subprocess.run(["curl", "-L", "--fail", "-sS", "--retry", "2", "--connect-timeout", "20", "--max-time", "300", "-o", dest, url])
+        good = os.path.exists(dest) and open(dest, "rb").read(4) == b"%PDF"
+        if not good and os.path.exists(dest):
+            os.remove(dest)
+    print(("ok      " if good else "FAILED  ") + title, flush=True)
+    if good and title not in have:
+        manifest.append({"file": name, "title": title, "url": page, "license": license})
+        have.add(title)
+with open(manifest_path, "w") as handle:
+    json.dump(manifest, handle, indent=1)
+PY
 python3 library/fetch_risk.py || printf 'warning: the risk notes were not fetched\n'
 
 install -d -m 0755 /var/lib/nodo/library
