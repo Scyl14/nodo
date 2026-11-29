@@ -6,6 +6,7 @@ import os
 import re
 import sqlite3
 import subprocess
+import base64
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -72,15 +73,30 @@ def open_index():
     return database, os.path.join(root, "text")
 
 
-def search_index(query, offset, limit):
+def wiki_label(label):
+    text = (label or "").lower()
+    return "wikipedia" in text or "wikimed" in text or "wikem" in text
+
+
+def search_index(query, offset, limit, scope="books"):
     database, _text = open_index()
     if database is None:
         return [], 0, False
+    if scope == "wiki":
+        where = " WHERE (lower(s.label) LIKE '%wikipedia%' OR lower(s.label) LIKE '%wikimed%' OR lower(s.label) LIKE '%wikem%')"
+    elif scope == "books":
+        where = " WHERE NOT (lower(s.label) LIKE '%wikipedia%' OR lower(s.label) LIKE '%wikimed%' OR lower(s.label) LIKE '%wikem%')"
+    else:
+        where = ""
     try:
-        total = database.execute("SELECT COUNT(*) FROM docs").fetchone()[0]
+        total = database.execute(
+            "SELECT COUNT(*) FROM docs d JOIN sources s ON s.id = d.source_id" + where
+        ).fetchone()[0]
         if not query.strip():
             rows = database.execute(
-                "SELECT d.id, d.title, s.label FROM docs d JOIN sources s ON s.id = d.source_id ORDER BY d.id LIMIT ? OFFSET ?",
+                "SELECT d.id, d.title, s.label FROM docs d JOIN sources s ON s.id = d.source_id"
+                + where
+                + " ORDER BY d.id LIMIT ? OFFSET ?",
                 (limit, offset),
             ).fetchall()
             hits = [{"id": f"doc:{row[0]}", "title": row[1] or "Untitled", "source": row[2] or ""} for row in rows]
@@ -110,8 +126,13 @@ def search_index(query, offset, limit):
         for row in sorted(info, key=lambda item: order.get(item[0], 9999)):
             if row[1] in seen:
                 continue
+            label = row[3] or ""
+            if scope == "wiki" and not wiki_label(label):
+                continue
+            if scope == "books" and wiki_label(label):
+                continue
             seen.add(row[1])
-            hits.append({"id": f"doc:{row[1]}", "title": row[2] or "Untitled", "source": row[3] or ""})
+            hits.append({"id": f"doc:{row[1]}", "title": row[2] or "Untitled", "source": label})
             if len(hits) >= limit:
                 break
         return hits, total, False
@@ -140,6 +161,8 @@ NOTES = {
 
 
 def read_item(ident):
+    if ident.startswith("zim:"):
+        return read_zim(ident)
     if ident.startswith("note:"):
         body = NOTES.get(ident[5:])
         if not body:
@@ -190,12 +213,31 @@ def read_item(ident):
         database.close()
 
 
-def library_payload(query, offset):
+def library_payload(query, offset, scope="books"):
     limit = 40
-    indexed, total, more = search_index(query, offset, limit)
-    extra = note_hits(query) + file_hits(query) if offset == 0 else []
+    indexed, total, more = search_index(query, offset, limit, scope)
+    extra = []
+    if scope != "wiki" and offset == 0:
+        extra = note_hits(query) + file_hits(query)
     hits = extra + indexed
-    if library_root():
+    if scope == "wiki":
+        zim_hits, zim_note = wiki_zim_hits(query, offset, limit)
+        seen = {hit["title"].lower() for hit in hits}
+        for hit in zim_hits:
+            if hit["title"].lower() in seen:
+                continue
+            seen.add(hit["title"].lower())
+            hits.append(hit)
+        if hits:
+            summary = f"{len(hits)} Wikipedia articles on this machine."
+            if query.strip() and total:
+                summary = f"{len(hits)} articles. {total} are already in the index."
+        elif zim_note:
+            summary = zim_note
+        else:
+            summary = "Wikipedia is not on this machine yet. The offline copy is downloaded with the library."
+        more = more or False
+    elif library_root():
         summary = f"{total} imported texts."
         if query.strip():
             summary = f"{len(indexed)} matches in {total} imported texts."
@@ -203,6 +245,132 @@ def library_payload(query, offset):
         summary = "The large library is not installed yet. These are the notes and files already on disk."
         more = False
     return {"hits": hits, "summary": summary, "more": more}
+
+
+ZIM_DIR = os.environ.get("NODO_ZIM", "/opt/nodo/survival-llm/library.noindex/zim")
+ZIM_PYTHON = os.environ.get("NODO_ZIM_PYTHON", "/opt/nodo/survival-llm/.venv/bin/python")
+
+
+def wiki_zim_files():
+    if not os.path.isdir(ZIM_DIR):
+        return []
+    found = []
+    for name in os.listdir(ZIM_DIR):
+        if name.startswith("wikipedia") and name.endswith(".zim"):
+            found.append(os.path.join(ZIM_DIR, name))
+    found.sort(key=lambda path: (0 if "nopic" in path else 1, 0 if "top" in path else 1, path))
+    return found
+
+
+def wiki_zim_hits(query, offset, limit):
+    files = wiki_zim_files()
+    if not files:
+        return [], ""
+    if not query.strip():
+        return [], "Type a word. Wikipedia here is the copy stored on this machine, not the website."
+    if not os.path.isfile(ZIM_PYTHON):
+        return [], "The Wikipedia file is on disk, but the reader for it is not installed yet."
+    script = r"""
+import glob, html, json, os, sys
+zimdir, query, offset, limit = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
+files = [os.path.join(zimdir, name) for name in os.listdir(zimdir) if name.startswith("wikipedia") and name.endswith(".zim")]
+files.sort(key=lambda path: (0 if "nopic" in path else 1, 0 if "top" in path else 1, path))
+from libzim.reader import Archive
+from libzim.search import Query, Searcher
+hits = []
+seen = set()
+for path in files:
+    archive = Archive(path)
+    query_obj = Query()
+    query_obj.set_query(query)
+    search = Searcher(archive).search(query_obj)
+    for entry_path in search.getResults(0, offset + limit):
+        if entry_path in seen:
+            continue
+        seen.add(entry_path)
+        try:
+            entry = archive.get_entry_by_path(entry_path)
+            title = entry.title or entry_path
+        except Exception:
+            title = entry_path
+        token = os.path.basename(path) + "\n" + entry_path
+        hits.append({"title": title, "source": "Wikipedia", "token": token})
+        if len(hits) >= offset + limit:
+            break
+    if len(hits) >= offset + limit:
+        break
+print(json.dumps(hits[offset:offset + limit]))
+"""
+    try:
+        completed = subprocess.run(
+            [ZIM_PYTHON, "-c", script, ZIM_DIR, query, str(offset), str(limit)],
+            capture_output=True, text=True, timeout=90, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return [], "Wikipedia is on disk, but opening it took too long. Try a shorter word."
+    if completed.returncode != 0 or not completed.stdout.strip():
+        detail = (completed.stderr or "").strip().splitlines()
+        return [], "Wikipedia is on disk, but this machine could not search it." + ((" " + detail[-1][:180]) if detail else "")
+    try:
+        rows = json.loads(completed.stdout)
+    except json.JSONDecodeError:
+        return [], "Wikipedia is on disk, but the search result was not readable."
+    hits = []
+    for row in rows:
+        token = row.get("token") or ""
+        if not token:
+            continue
+        ident = "zim:" + base64.urlsafe_b64encode(token.encode()).decode()
+        hits.append({"id": ident, "title": row.get("title") or "Untitled", "source": "Wikipedia"})
+    return hits, ""
+
+
+def read_zim(ident):
+    try:
+        token = base64.urlsafe_b64decode(ident[4:].encode()).decode()
+        filename, _, entry_path = token.partition("\n")
+    except Exception:
+        return {"error": "That article is not on this machine."}
+    if not filename or "/" in filename or not entry_path or not os.path.isfile(ZIM_PYTHON):
+        return {"error": "That article is not on this machine."}
+    script = r"""
+import html, json, os, re, sys
+folder, filename, entry_path = sys.argv[1], sys.argv[2], sys.argv[3]
+from libzim.reader import Archive
+archive = Archive(os.path.join(folder, filename))
+entry = archive.get_entry_by_path(entry_path)
+if getattr(entry, "is_redirect", False):
+    entry = entry.get_redirect_entry()
+raw = bytes(entry.get_item().content).decode("utf-8", "replace")
+raw = re.sub(r"(?is)<script.*?>.*?</script>", " ", raw)
+raw = re.sub(r"(?is)<style.*?>.*?</style>", " ", raw)
+raw = re.sub(r"(?i)<br\s*/?>", "\n", raw)
+raw = re.sub(r"(?i)</p>", "\n\n", raw)
+raw = re.sub(r"(?i)</h[1-6]>", "\n\n", raw)
+raw = re.sub(r"<[^>]+>", "", raw)
+text = html.unescape(raw)
+text = re.sub(r"\n{3,}", "\n\n", text).strip()
+print(json.dumps({"title": entry.title or entry_path, "text": text[:500000]}))
+"""
+    try:
+        completed = subprocess.run(
+            [ZIM_PYTHON, "-c", script, ZIM_DIR, filename, entry_path],
+            capture_output=True, text=True, timeout=60, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return {"error": "That article could not be opened."}
+    if completed.returncode != 0 or not completed.stdout.strip():
+        return {"error": "That article could not be opened."}
+    try:
+        payload = json.loads(completed.stdout)
+    except json.JSONDecodeError:
+        return {"error": "That article could not be opened."}
+    return {
+        "title": payload.get("title") or "Untitled",
+        "source": "Wikipedia",
+        "license": "CC BY-SA 4.0, Wikipedia contributors",
+        "text": payload.get("text") or "",
+    }
 
 
 def radio_state():
@@ -334,10 +502,13 @@ class Handler(BaseHTTPRequestHandler):
                 offset = max(0, int(query.get("offset", ["0"])[0]))
             except ValueError:
                 offset = 0
-            self.send_json(200, library_payload(text, offset))
+            scope = query.get("scope", ["books"])[0]
+            if scope not in ("books", "wiki"):
+                scope = "books"
+            self.send_json(200, library_payload(text, offset, scope))
             return
         if path == "/library/read":
-            ident = query.get("id", [""])[0][:300]
+            ident = query.get("id", [""])[0][:4000]
             self.send_json(200, read_item(ident))
             return
         if path == "/kiosk":

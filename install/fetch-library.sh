@@ -114,6 +114,21 @@ mirrors = [
     ("tbmed507.pdf", "US Army TB MED 507: Heat Stress Control and Heat Casualty Management",
      "https://archive.org/download/ost-military-medical-tbmed507/tbmed507.pdf",
      "https://archive.org/details/ost-military-medical-tbmed507"),
+    ("fm-3-05.70.pdf", "US Army FM 3-05.70: Survival (May 2002)",
+     "https://archive.org/download/fm-3-05.70-survival-2002/FM%203-05.70%20Survival%20%202002.pdf",
+     "https://archive.org/details/fm-3-05.70-survival-2002"),
+    ("fm-21-76.pdf", "US Army FM 21-76 / USMC MCRP 3-02F: Survival",
+     "https://archive.org/download/milmanual-mcrp-3-02f-fm-21-76-survival/mcrp_3-02f_fm_21-76_survival.pdf",
+     "https://archive.org/details/milmanual-mcrp-3-02f-fm-21-76-survival"),
+    ("afh-10-644.pdf", "USAF AFH 10-644: Survival, Evasion, Resistance, and Escape",
+     "https://archive.org/download/AFH10644SurvivalEvasionResistanceEscapeSERE/AFH%2010-644%20Survival%20Evasion%20Resistance%20Escape%20SERE%20.pdf",
+     "https://archive.org/details/AFH10644SurvivalEvasionResistanceEscapeSERE"),
+    ("mcrp-3-02c.pdf", "USMC MCRP 3-02C: Marine Combat Water Survival",
+     "https://archive.org/download/milmanual-mcrp-3-02c-marine-combat-water-survival/mcrp_3-02c_marine_combat_water_survival.pdf",
+     "https://archive.org/details/milmanual-mcrp-3-02c-marine-combat-water-survival"),
+    ("mwtc-summer.pdf", "USMC Mountain Warfare Training Center: Summer Survival Course Handbook",
+     "https://archive.org/download/usmc-summer-survival-course-handbook/USMC%20Summer%20Survival%20Course%20Handbook.pdf",
+     "https://archive.org/details/usmc-summer-survival-course-handbook"),
 ]
 license = "U.S. government work, public domain (17 U.S.C. 105)"
 manifest_path = os.path.join(root, "manifest.json")
@@ -144,7 +159,7 @@ install -d -m 0755 /var/lib/nodo/library
 if [[ "$choice" == "everything" ]]; then
   LIBRARY_OUT=/var/lib/nodo/library .venv/bin/python library/build_library.py --public
 else
-  LIBRARY_OUT=/var/lib/nodo/library .venv/bin/python library/build_library.py --public --lite
+  LIBRARY_OUT=/var/lib/nodo/library .venv/bin/python library/build_library.py --rebuild survival-manuals --public --lite
 fi
 if [[ ! -f /var/lib/nodo/library/index.sqlite ]]; then
   printf 'The index was not written to /var/lib/nodo/library/index.sqlite\n' >&2
