@@ -284,15 +284,15 @@ for path in files:
     query_obj = Query()
     query_obj.set_query(query)
     search = Searcher(archive).search(query_obj)
-    for entry_path in search.getResults(0, offset + limit):
+    getter = getattr(search, "get_results", None) or search.getResults
+    for result in getter(0, offset + limit):
+        entry_path = getattr(result, "path", None) or result
+        if not isinstance(entry_path, str):
+            entry_path = str(entry_path)
         if entry_path in seen:
             continue
         seen.add(entry_path)
-        try:
-            entry = archive.get_entry_by_path(entry_path)
-            title = entry.title or entry_path
-        except Exception:
-            title = entry_path
+        title = str(getattr(result, "title", None) or entry_path)
         token = os.path.basename(path) + "\n" + entry_path
         hits.append({"title": title, "source": "Wikipedia", "token": token})
         if len(hits) >= offset + limit:
