@@ -6,6 +6,18 @@ set -euo pipefail
 export PATH="/usr/local/sbin:/usr/sbin:/sbin:${PATH:-/usr/bin:/bin}"
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if [[ -z "${NODO_REEXEC:-}" && -d "${ROOT}/.git" ]] && command -v git >/dev/null 2>&1; then
+  before="$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || true)"
+  if GIT_TERMINAL_PROMPT=0 git -C "$ROOT" pull --ff-only origin main; then
+    after="$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || true)"
+    if [[ -n "$before" && -n "$after" && "$after" != "$before" ]]; then
+      printf '%s\n' "The installer found a newer copy and is continuing with it."
+      NODO_REEXEC=1 exec "$ROOT/install.sh" "$@"
+    fi
+  else
+    printf '%s\n' "Could not reach the newer installer. Continuing with this copy."
+  fi
+fi
 YES=0
 CHECK=0
 UNINSTALL=0
@@ -22,6 +34,8 @@ Usage: sudo ./install.sh [--yes] [--update] [--check]
             Still prints every choice before it downloads.
   --update  Refresh the console, the radios and fullscreen. Do not download
             the model or the library again.
+            Run ./install.sh or ./install.sh --update. It updates itself first.
+            Do not copy files by hand.
   --uninstall
             Stop Nodo and delete its files, so the next run starts clean.
             Debian packages such as nginx stay installed.
