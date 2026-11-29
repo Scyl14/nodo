@@ -122,6 +122,51 @@ copy_programs() {
   fi
 }
 
+publish_console() {
+  copy_programs || true
+  cat > /etc/systemd/system/nodo-portal.service <<'EOF'
+[Unit]
+Description=Nodo console API
+After=network.target
+
+[Service]
+Type=simple
+Environment=NODO_CHAT_DIR=/var/lib/nodo/chats
+Environment=NODO_LLM_URL=http://127.0.0.1:8081/v1/chat/completions
+ExecStart=/usr/bin/python3 /usr/local/sbin/nodo-portal.py
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  cat > /etc/nginx/sites-available/nodo <<'EOF'
+server {
+  listen 80 default_server;
+  listen [::]:80 default_server;
+  server_name _;
+  root /var/lib/nodo/www;
+  location /api/ {
+    proxy_pass http://127.0.0.1:8090/;
+    proxy_read_timeout 300s;
+  }
+  location /maps/ {
+    alias /var/lib/nodo/maps/;
+    default_type application/octet-stream;
+  }
+  location / {
+    try_files $uri $uri/ /index.html;
+  }
+}
+EOF
+  ln -sfn /etc/nginx/sites-available/nodo /etc/nginx/sites-enabled/nodo
+  rm -f /etc/nginx/sites-enabled/default
+  systemctl daemon-reload || true
+  systemctl enable nodo-portal.service nginx >/dev/null 2>&1 || true
+  systemctl restart nodo-portal.service || true
+  nginx -t && systemctl reload nginx || systemctl restart nginx || true
+}
+
 install_kiosk_unit() {
   local browser=""
   if command -v chromium >/dev/null 2>&1; then browser="$(command -v chromium)"
@@ -369,6 +414,10 @@ elif apt-cache show chromium-browser >/dev/null 2>&1; then
   apt-get install -y chromium-browser || true
 fi
 
+publish_console
+trap publish_console EXIT
+say "The console is on this machine's address now. The rest can keep downloading."
+
 say ""
 say "Models, Apache-2.0, Q4_K_M. The 3B stays installed when you pick 7B or 14B."
 say "  1.5   about 1.1 GB   under 4 GB of RAM"
@@ -376,6 +425,17 @@ say "  3     about 1.9 GB   4 to 8 GB"
 say "  7     about 4.7 GB   8 to 16 GB, plus the 3B"
 say "  14    about 9.0 GB   16 GB or more, plus the 3B"
 say "  skip"
+if [[ -f /etc/nodo/choices.env ]]; then
+  say "Using the choices already saved. The console is already on this machine's address."
+  # shellcheck disable=SC1091
+  source /etc/nodo/choices.env
+  model="${model:-skip}"
+  library="${library:-skip}"
+  bbox="${bbox:-}"
+  do_wifi="${do_wifi:-0}"
+  wifi_iface="${wifi_iface:-}"
+  do_kiosk="${do_kiosk:-0}"
+else
 model="$(ask "Which model? Recommended is ${recommend}" "$recommend")"
 case "$model" in
   1.5|3|7|14|skip) ;;
@@ -453,6 +513,16 @@ do_kiosk=0
 if confirm_default "Open the dashboard fullscreen at boot?" "y"; then
   do_kiosk=1
 fi
+install -d -m 0755 /etc/nodo
+cat > /etc/nodo/choices.env <<EOF
+model=${model}
+library=${library}
+bbox=${bbox}
+do_wifi=${do_wifi}
+wifi_iface=${wifi_iface}
+do_kiosk=${do_kiosk}
+EOF
+fi
 
 install -d -m 0755 \
   /etc/nodo /var/lib/nodo/models /var/lib/nodo/maps \
@@ -472,7 +542,11 @@ fetch() {
   fi
   install -d -m 0755 "$(dirname "$dest")"
   say "downloading $url"
-  curl -fL --retry 5 --retry-delay 2 -o "${dest}.partial" "$url"
+  curl -fL --retry 5 --retry-delay 2 -o "${dest}.partial" "$url" || {
+    say "warning: could not download $url. Continuing."
+    rm -f "${dest}.partial"
+    return 0
+  }
   mv "${dest}.partial" "$dest"
 }
 
@@ -524,7 +598,7 @@ if [[ -z "$llama_bin" && "$model" != "skip" ]]; then
 fi
 
 if [[ "$library" != "skip" ]]; then
-  "${ROOT}/install/fetch-library.sh" "$library"
+  "${ROOT}/install/fetch-library.sh" "$library" || say "warning: the library is incomplete. The console stays up."
 fi
 
 say "Voice: Piper, and whisper.cpp base. Both can stay unused."
@@ -562,9 +636,11 @@ if [[ -n "${bbox}" ]]; then
       break
     fi
   done
-  [[ -n "$planet" ]] || die "Could not find a Protomaps daily build from the last week."
-  say "Cutting the map from ${planet}. The planet file itself is not saved here."
-  pmtiles extract "$planet" /var/lib/nodo/maps/region.pmtiles --bbox="$bbox" --maxzoom=15
+  [[ -n "$planet" ]] || say "warning: no map build was found. Continuing without a map."
+  if [[ -n "$planet" ]]; then
+    say "Cutting the map from ${planet}. The planet file itself is not saved here."
+    pmtiles extract "$planet" /var/lib/nodo/maps/region.pmtiles --bbox="$bbox" --maxzoom=15 || say "warning: the map was not cut. Continuing."
+  fi
 fi
 
 python3 -m venv /opt/nodo/venv
