@@ -6,6 +6,7 @@ import os
 import re
 import sqlite3
 import subprocess
+import time
 import base64
 import urllib.error
 import urllib.request
@@ -447,6 +448,76 @@ def set_kiosk(on):
     return kiosk_state()
 
 
+def chat_file(name):
+    if not isinstance(name, str) or not name.endswith(".json"):
+        return None
+    base = os.path.basename(name)
+    if base != name or base.startswith("."):
+        return None
+    root = os.path.abspath(CHAT_DIR)
+    full = os.path.abspath(os.path.join(root, base))
+    if os.path.commonpath([root, full]) != root:
+        return None
+    return full
+
+
+def chat_title(messages):
+    if not isinstance(messages, list):
+        return "Chat"
+    for message in messages:
+        if not isinstance(message, dict) or message.get("role") != "user":
+            continue
+        text = str(message.get("content") or "").strip().splitlines()
+        if text and text[0].strip():
+            return text[0].strip()[:80]
+    return "Chat"
+
+
+def list_chats():
+    os.makedirs(CHAT_DIR, exist_ok=True)
+    items = []
+    for name in os.listdir(CHAT_DIR):
+        full = chat_file(name)
+        if not full or not os.path.isfile(full):
+            continue
+        try:
+            with open(full, encoding="utf-8") as handle:
+                payload = json.load(handle)
+        except (OSError, json.JSONDecodeError):
+            continue
+        messages = payload.get("messages") if isinstance(payload, dict) else []
+        items.append({
+            "id": name,
+            "title": chat_title(messages),
+            "at": int(os.path.getmtime(full) * 1000),
+        })
+    items.sort(key=lambda item: item["at"], reverse=True)
+    return {"chats": items[:100]}
+
+
+def read_chat(name):
+    full = chat_file(name)
+    if not full or not os.path.isfile(full):
+        return {"error": "That chat is not on disk."}
+    try:
+        with open(full, encoding="utf-8") as handle:
+            payload = json.load(handle)
+    except (OSError, json.JSONDecodeError):
+        return {"error": "That chat could not be opened."}
+    messages = payload.get("messages") if isinstance(payload, dict) else []
+    if not isinstance(messages, list):
+        messages = []
+    clean = []
+    for message in messages:
+        if not isinstance(message, dict):
+            continue
+        role = message.get("role")
+        if role not in ("user", "assistant"):
+            continue
+        clean.append({"role": role, "content": str(message.get("content") or "")[:20000]})
+    return {"id": os.path.basename(full), "title": chat_title(clean), "messages": clean}
+
+
 def disk():
     path = CHAT_DIR if os.path.isdir(CHAT_DIR) else "/"
     st = os.statvfs(path)
@@ -517,6 +588,12 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/inbox":
             self.send_json(200, inbox_state())
             return
+        if path == "/archive":
+            self.send_json(200, list_chats())
+            return
+        if path == "/archive/read":
+            self.send_json(200, read_chat(query.get("id", [""])[0]))
+            return
         self.send_json(404, {"error": "Not found."})
 
     def do_POST(self):
@@ -546,13 +623,17 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(400, {"error": "Not a chat."})
                 return
             os.makedirs(CHAT_DIR, exist_ok=True)
-            name = payload.get("name") if isinstance(payload.get("name"), str) else ""
-            name = "".join(ch for ch in name if ch.isalnum() or ch in "-_ ")[:40].strip() or "chat"
-            stamp = str(int(os.times().elapsed * 1000))
-            dest = os.path.join(CHAT_DIR, f"{stamp}-{name}.json")
+            messages = payload.get("messages") if isinstance(payload.get("messages"), list) else []
+            existing = chat_file(payload.get("id"))
+            if existing and os.path.isfile(existing):
+                dest = existing
+            else:
+                title = chat_title(messages)
+                name = "".join(ch for ch in title if ch.isalnum() or ch in "-_ ")[:40].strip() or "chat"
+                dest = os.path.join(CHAT_DIR, f"{int(time.time() * 1000)}-{name}.json")
             with open(dest, "w", encoding="utf-8") as handle:
-                json.dump(payload, handle)
-            self.send_json(200, {"saved": os.path.basename(dest)})
+                json.dump({"messages": messages}, handle)
+            self.send_json(200, {"saved": os.path.basename(dest), "title": chat_title(messages)})
             return
         if path in ("/radio", "/radio/send", "/kiosk"):
             try:

@@ -19,6 +19,22 @@
     nav button[aria-selected="true"] { background: var(--primary); color: var(--ink); }
     .badge { margin-left: 6px; background: var(--danger); color: var(--danger-fg); border-radius: 99px; padding: 0 7px; font-size: 12px; }
     main { max-width: 960px; margin: 0 auto; padding: 20px 16px 48px; display: grid; gap: 12px; }
+    main.wide { max-width: none; display: block; padding: 8px 12px 12px; }
+    .chat-app { display: grid; grid-template-columns: 260px minmax(0, 1fr); height: calc(100vh - 148px); min-height: 420px; border: 1px solid var(--border); border-radius: 16px; overflow: hidden; background: var(--surface); }
+    .chat-side { background: var(--bg); border-right: 1px solid var(--border); overflow: auto; padding: 12px; display: flex; flex-direction: column; gap: 8px; }
+    .chat-side button.chat-row { width: 100%; text-align: left; background: transparent; border: 0; border-radius: 10px; padding: 10px 12px; color: var(--fg); }
+    .chat-side button.chat-row[aria-current="true"] { background: var(--surface-2); }
+    .chat-side button.chat-row span { display: block; color: var(--muted); font-size: 12px; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .chat-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+    .chat-log { flex: 1; overflow: auto; padding: 20px 8%; display: flex; flex-direction: column; gap: 14px; }
+    .msg { max-width: 42rem; white-space: pre-wrap; line-height: 1.5; }
+    .msg.user { align-self: flex-end; background: var(--surface-2); border: 1px solid var(--border); border-radius: 16px 16px 4px 16px; padding: 10px 14px; }
+    .msg.assistant { align-self: flex-start; padding: 2px 0; }
+    .msg .who { color: var(--muted); font-size: 12px; margin-bottom: 4px; }
+    .chat-compose { border-top: 1px solid var(--border); padding: 12px 16px 14px; }
+    .chat-compose form { display: flex; gap: 8px; align-items: flex-end; }
+    .chat-compose input { flex: 1; margin: 0; }
+    @media (max-width: 720px) { .chat-app { grid-template-columns: 1fr; grid-template-rows: 180px minmax(0, 1fr); height: calc(100vh - 160px); } }
     .card { background: var(--surface); border: 1px solid var(--border); border-radius: 16px; padding: 16px; }
     h1 { margin: 8px 0; font-size: 24px; font-weight: 500; }
     h2 { margin: 0; font-size: 18px; font-weight: 500; }
@@ -73,7 +89,7 @@
     function load() {
       try {
         const saved = JSON.parse(localStorage.getItem("nodo-console") || "null");
-        return saved && typeof saved === "object" ? { ...empty(), ...saved, messages: [] } : empty();
+        return saved && typeof saved === "object" ? { ...empty(), ...saved, messages: [], chatId: null, chats: null } : empty();
       } catch (error) {
         return empty();
       }
@@ -135,6 +151,7 @@
       if (state.tab === "maps") initMap();
       if ((state.tab === "library" || state.tab === "wiki") && !state.libOpen && state.libHits == null && !state.libLoading) loadLibrary();
       if (state.tab === "messages" && state.inbox == null && !state.inboxLoading) loadInbox();
+      if (state.tab === "llms" && state.chats == null && !state.chatsLoading) loadChats();
       if (state.tab === "settings" && state.kioskKnown !== true) loadKiosk();
     }
 
@@ -155,7 +172,7 @@
           </div>
         </header>
         <nav>${tabs.map((id) => `<button type="button" data-tab="${id}" aria-selected="${state.tab === id}">${labels[id]}${id === "settings" && pending ? `<span class="badge">${pending}</span>` : ""}</button>`).join("")}</nav>
-        <main>${body}</main>`;
+        <main class="${state.tab === "llms" ? "wide" : ""}">${body}</main>`;
       bind();
     }
     function card(title, text, extra) {
@@ -207,8 +224,21 @@
     }
     function llms() {
       const model = tier(state.ramGb);
-      const bubbles = state.messages.map((message) => `<div class="bubble"><p class="mono">${message.role === "user" ? "You" : "Nodo"}</p><p style="color:var(--fg)">${esc(message.content)}</p></div>`).join("") || `<p>No messages. A chat stays in this tab until you keep it.</p>`;
-      return card("Chat", "The conversation is this page. The model stays on this machine. A reply about health or water is not a clinician.", `<p class="mono">${esc(model.name)}</p><div id="log">${bubbles}</div><form data-action="chat"><div class="row"><input name="prompt" placeholder="Ask something" aria-label="Message" value="${esc(state.draft || "")}"><button class="primary" type="submit">Send</button></div></form><p class="${state.chatError ? "err" : ""}" id="chat-note">${esc(state.chatNote || "")}</p><div class="row"><button class="ghost" type="button" data-action="keep">Keep this chat</button><button class="ghost" type="button" data-action="drop">Discard</button></div>`);
+      const bubbles = state.messages.map((message) => `<div class="msg ${message.role === "user" ? "user" : "assistant"}"><p class="who">${message.role === "user" ? "You" : "Nodo"}</p>${esc(message.content)}</div>`).join("") || `<p class="msg assistant">Ask something. This chat stays in the window until you save it.</p>`;
+      const saved = (state.chats || []).map((chat) => `<button type="button" class="chat-row" data-chat="${esc(chat.id)}" aria-current="${state.chatId === chat.id}"><strong>${esc(chat.title || "Chat")}</strong><span>${esc(when(chat.at))}</span></button>`).join("");
+      return `<div class="chat-app">
+        <aside class="chat-side">
+          <button class="primary" type="button" data-action="chat-new">New chat</button>
+          ${saved || `<p>No saved chats yet.</p>`}
+        </aside>
+        <section class="chat-main">
+          <div class="chat-log" id="log">${bubbles}</div>
+          <div class="chat-compose">
+            <form data-action="chat"><input name="prompt" placeholder="Message" aria-label="Message" value="${esc(state.draft || "")}"><button class="primary" type="submit">Send</button><button class="ghost" type="button" data-action="keep">Save</button></form>
+            <p class="${state.chatError ? "err" : ""}" id="chat-note">${esc(state.chatNote || model.name + ". A reply about health or water is not a clinician. Unsaved chats are not written to disk.")}</p>
+          </div>
+        </section>
+      </div>`;
     }
     function bookPages(text) {
       const clean = String(text || "").replace(/\r\n/g, "\n").trim();
@@ -359,7 +389,8 @@
       if (open) open.addEventListener("click", () => { state.recoveryAcknowledged = true; state.unlocked = true; render(); });
       document.querySelectorAll("[data-action='swap-lock']").forEach((button) => button.addEventListener("click", () => { state.useCode = !state.useCode; render(); }));
       document.querySelectorAll("[data-action='keep']").forEach((button) => button.addEventListener("click", keepChat));
-      document.querySelectorAll("[data-action='drop']").forEach((button) => button.addEventListener("click", () => { state.messages = []; state.chatNote = "Discarded. Nothing was written to disk."; state.chatError = false; render(); }));
+      document.querySelectorAll("[data-action='chat-new']").forEach((button) => button.addEventListener("click", () => { state.messages = []; state.chatId = null; state.chatNote = "New chat. It is not on disk until you save it."; state.chatError = false; state.draft = ""; render(); }));
+      document.querySelectorAll("[data-chat]").forEach((button) => button.addEventListener("click", () => openChat(button.dataset.chat)));
       document.querySelectorAll("[data-action='lock']").forEach((button) => button.addEventListener("click", () => { state.unlocked = false; render(); }));
       document.querySelectorAll("[data-action='lib-back']").forEach((button) => button.addEventListener("click", () => { state.libOpen = false; state.bookPage = 0; render(); }));
       document.querySelectorAll("[data-action='page-prev']").forEach((button) => button.addEventListener("click", () => { state.bookPage = Math.max(0, (state.bookPage || 0) - 1); render(); }));
@@ -373,6 +404,13 @@
         render();
       }));
       document.querySelectorAll("[data-remove]").forEach((button) => button.addEventListener("click", () => { state.presets = state.presets.filter((preset) => preset.id !== button.dataset.remove); render(); }));
+      const log = document.getElementById("log");
+      if (log) log.scrollTop = log.scrollHeight;
+      if (state.focusChat) {
+        state.focusChat = false;
+        const field = document.querySelector(".chat-compose input");
+        if (field) field.focus();
+      }
     }
 
     function onSubmit(event) {
@@ -499,6 +537,7 @@
       state.chatNote = "Waiting for the model on this machine…";
       state.chatError = false;
       state.draft = "";
+      state.focusChat = true;
       render();
       try {
         const response = await fetch("/api/chat", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ messages: state.messages }) });
@@ -510,7 +549,7 @@
           state.chatError = true;
         } else {
           state.messages = [...state.messages, { role: "assistant", content: reply }];
-          state.chatNote = "Not saved. Discard, or keep it on disk.";
+          state.chatNote = state.chatId ? "This reply is not on disk until you press Save." : "Not saved. Press Save to keep it in the list.";
           state.chatError = false;
         }
       } catch (error) {
@@ -518,6 +557,7 @@
         state.chatNote = "The page could not reach the model.";
         state.chatError = true;
       }
+      state.focusChat = true;
       render();
     }
 
@@ -557,12 +597,49 @@
 
     async function keepChat() {
       if (!state.messages.length) { state.chatNote = "There is nothing to keep."; render(); return; }
-      const response = await fetch("/api/archive", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: "chat", messages: state.messages }) });
+      const response = await fetch("/api/archive", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: state.chatId || "", messages: state.messages }) });
       const payload = await response.json().catch(() => ({}));
-      state.chatNote = response.ok ? `Saved on disk as ${payload.saved}` : "Could not save.";
+      if (response.ok) {
+        state.chatId = payload.saved || state.chatId;
+        state.chatNote = "Saved on disk.";
+        state.chats = null;
+      } else {
+        state.chatNote = "Could not save.";
+      }
       state.chatError = !response.ok;
       render();
       refreshDisk();
+    }
+
+    async function loadChats() {
+      state.chatsLoading = true;
+      try {
+        const payload = await (await fetch("/api/archive")).json();
+        state.chats = Array.isArray(payload.chats) ? payload.chats : [];
+      } catch (error) {
+        state.chats = state.chats || [];
+      }
+      state.chatsLoading = false;
+      if (state.tab === "llms") render();
+    }
+
+    async function openChat(ident) {
+      try {
+        const payload = await (await fetch("/api/archive/read?id=" + encodeURIComponent(ident))).json();
+        if (payload.error) {
+          state.chatNote = payload.error;
+          state.chatError = true;
+        } else {
+          state.chatId = payload.id;
+          state.messages = Array.isArray(payload.messages) ? payload.messages : [];
+          state.chatNote = "Saved on disk. New replies stay here until you press Save again.";
+          state.chatError = false;
+        }
+      } catch (error) {
+        state.chatNote = "That chat could not be opened.";
+        state.chatError = true;
+      }
+      if (state.tab === "llms") render();
     }
 
     async function refreshDisk() {
