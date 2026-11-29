@@ -1,75 +1,80 @@
 # Nodo
 
-A local node for when the internet is gone. The console runs on a Debian machine, opens a Wi-Fi named Nodo, and serves this page at `http://10.41.0.1`. Phones nearby use it without a router and without a cloud account.
+Nodo is a Debian appliance for when the network is gone. One installer turns a PC into a local console: an offline chat model, a searchable library, a map, and short answers over radio. Nothing here needs a cloud account.
 
-This repository has the console source and a first Debian installer. The installer brings up the Wi-Fi only. The VirtualBox image is not published. The console is not copied onto the machine yet.
+The page is served on the computer's existing network card, at `http://<this-machine>/`. A Wi-Fi access point is optional. The chat stays on that same page. The model is not exposed on its own port.
 
 ## What you can do
 
 - The owner sets a password on the machine and writes down a recovery code. There is no email reset.
-- A neighbor asks to enter. The owner accepts or refuses each device.
-- Home is a short board for people already on the Wi-Fi, plus battery, clock, and address.
-- LLMs shows which model first boot would pick from memory. The small model stays installed so the node still works offline. This preview does not invent model replies. It searches a few local notes.
-- Community explains two chats that are not this page. Bitchat is the phone app, no extra hardware, Android APK cached from the official release only. Meshtastic needs a LoRa board per person and only carries short text.
-- Radio is FM broadcast, 87.5–108 MHz, and only if a USB receiver is plugged in. GPS sets the clock when a receiver has a fix.
+- A neighbor can ask to enter. The owner accepts or refuses each device.
+- **LLMs** is a normal conversation with one local model. The model is chosen from the machine's memory. A chat can stay in the tab or be saved on disk. The Settings page shows how much disk is free.
+- **Library** lists the imported texts. Search, open one, and read it. It is separate from the chat.
+- **Map** is an offline OpenStreetMap cut, with street names. A Meshtastic node is marked only if that radio sent a position.
+- **Messages** is the owner's inbox. Set the Meshtastic name and the Bitchat name there. Direct messages to this machine show up in that list.
+- A message that starts with `/ai`, on Meshtastic or Bitchat, is asked of the same local model. The reply goes back to the sender. A long reply is split into pieces of about 220 bytes. Each `/ai` is one question: the model does not remember the previous one. If a second `/ai` arrives while the model is still answering, that person is told to send it again.
+- Fullscreen at boot can be turned off in Settings. The page stays available either way.
 
 ## What this is not
 
-Meshtastic is not an off-grid internet. It cannot open this console. A neighborhood of rooftop Wi-Fi routers can, later. Service-channel scanning is out. So is a web shell.
+Meshtastic and Bitchat are not an off-grid internet. They carry short text. They cannot open this console. The model is not a clinician, and a reply about health or water is not medical advice.
 
-## Hardware, all optional
+Bitchat on this machine is a terminal client over Bluetooth. It reaches phones nearby, or further only if other phones relay. Meshtastic needs a LoRa radio on this computer and one for each person, on the same channel.
+
+## Hardware
 
 | Want | Need |
 | --- | --- |
-| Console, board, library | The computer only |
-| Bitchat | Android phones. iPhone installs from the App Store while a network exists |
-| Meshtastic | A LoRa board for each person, plus one on the computer if it should join |
-| FM | A USB RTL-SDR |
-| GPS time | A USB GPS receiver |
+| Console, model, library, map | The computer and its normal network card |
+| Meshtastic, including `/ai` | A LoRa radio plugged into this computer, and one for the other person |
+| Bitchat, including `/ai` | Bluetooth on this computer, and the other person's phone nearby |
+| Fullscreen at boot | A screen on the computer |
+| Wi-Fi hotspot named Nodo | Only if you ask for it, and only if an adapter can be an access point |
 
-## Language
+FM and GPS are shown in the Radio tab. They stay quiet until a USB receiver is plugged in.
 
-The repository and the console are in English.
+## Install
 
-## In this repository
+Debian 12 or 13, as root. Do not run it on a machine you cannot spare: it installs services and can download tens of gigabytes.
 
-Cloning these files does not open a Wi-Fi and does not build an ISO. The scripts below do that, on a Debian machine, and only after you run them.
+```sh
+sudo ./install.sh
+```
 
-| Path | What it is |
-| --- | --- |
-| `src/components/nodo/console.tsx` | The local web console |
-| `src/lib/nodo/store.ts` | Owner password, neighbor approval, board, clock, radio presets |
-| `src/lib/nodo/library.ts` | Short notes kept on the machine |
-| `src/styles.css` | Colors and type |
-| `public/favicon.svg` | The mark |
-| `install/nodo-install.sh` | Wi-Fi setup for a Debian 12 or 13 computer. Does not install the console |
-| `install/build-iso.sh` | Builds a Debian 13 live ISO. Run it on Debian, not here |
-| `install/www/index.html` | The short page served at 10.41.0.1 until the console is packaged |
+The script asks which model, which library, and which map rectangle to keep. It prints a recommendation from the free memory and free disk before it downloads. `--yes` takes the recommendation and skips the map and the Wi-Fi. `--check` prints the plan and changes nothing.
+
+After it is installed, pull new files and refresh the programs without downloading the model or the library again:
+
+```sh
+sudo ./install.sh --update
+```
+
+Remove Nodo and leave Debian in place:
+
+```sh
+sudo ./install.sh --uninstall
+```
+
+The owner password is stored in the browser. Clear the site data for that address or the old lock screen remains.
 
 ## Why Debian
 
-Nodo is an appliance, not a desktop. Debian stable changes slowly, and the image does not use Ubuntu's snap packages or its own live-image tools. Debian 13 is the current stable release. Debian 12 still gets security fixes until June 2028, but its full support ended in July 2026, so the ISO is Debian 13.
+Nodo is an appliance, not a desktop. Debian stable changes slowly and does not pull this in through snap. Ubuntu Server would boot. It is not a better base for this, and the script is written for Debian.
 
-Ubuntu Server would also boot. It is not a better base for this image, and this build script does not run on it.
+## In this repository
 
-## Installer
+| Path | What it is |
+| --- | --- |
+| `install.sh` | The only installer. Also `--update`, `--check`, and `--uninstall` |
+| `install/www/index.html` | The console that is copied onto the machine |
+| `install/nodo-portal.py` | The local API: chat, library, map nodes, inbox, disk |
+| `install/nodo-mesh-ai.py` | Meshtastic listener for `/ai` and direct messages |
+| `install/nodo-bitchat.py` | Bitchat listener for `/ai` and direct messages |
 
-`install/nodo-install.sh` is for a spare computer already running Debian 12 or 13, with a Wi-Fi adapter that can be an access point. Do not run it on a machine you use every day. It does not share that computer's internet.
+## Language
 
-```sh
-./install/nodo-install.sh --check --wifi wlan0
-sudo ./install/nodo-install.sh --wifi wlan0
-```
+The installer and the console are in English.
 
-`--check` prints the plan and changes nothing. `--country` defaults to `IT`. The Wi-Fi is open unless you pass `--passphrase`.
+## Notes
 
-## Live ISO
-
-`install/build-iso.sh` builds `nodo-amd64.iso` on a Debian computer with internet and at least 12 GB free. A virtual machine is the right place. The ISO runs from a USB stick and does not install onto the hard disk.
-
-```sh
-./install/build-iso.sh --check
-sudo ./install/build-iso.sh
-```
-
-The build has not been run from this repository's preview. The first time you run it is the first test. The page on the ISO still says the console is not installed.
+Some library sources are non-commercial, including iFixit. Do not sell an image that still contains them. The Bitchat program installed here is an unofficial terminal client, not the phone app.
