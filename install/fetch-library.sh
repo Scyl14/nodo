@@ -157,7 +157,7 @@ PY
 
 install -d -m 0755 /var/lib/nodo/library
 if [[ "$choice" == "everything" ]]; then
-  LIBRARY_OUT=/var/lib/nodo/library .venv/bin/python library/build_library.py --public
+  LIBRARY_OUT=/var/lib/nodo/library .venv/bin/python library/build_library.py --rebuild survival-manuals --public
 else
   LIBRARY_OUT=/var/lib/nodo/library .venv/bin/python library/build_library.py --rebuild survival-manuals --public --lite
 fi
