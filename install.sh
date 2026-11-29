@@ -8,16 +8,19 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 YES=0
 CHECK=0
 UNINSTALL=0
+UPDATE=0
 
 die() { printf 'nodo-install: %s\n' "$1" >&2; exit 1; }
 say() { printf '%s\n' "$1"; }
 
 usage() {
   cat <<'EOF'
-Usage: sudo ./install.sh [--yes] [--check]
+Usage: sudo ./install.sh [--yes] [--update] [--check]
 
   --yes     Take the recommended model, library, and skip the map and Wi-Fi.
             Still prints every choice before it downloads.
+  --update  Refresh the console, the radios and fullscreen. Do not download
+            the model or the library again.
   --uninstall
             Stop Nodo and delete its files, so the next run starts clean.
             Debian packages such as nginx stay installed.
@@ -25,6 +28,7 @@ Usage: sudo ./install.sh [--yes] [--check]
   --help
 
 Run it on Debian 12 or 13. It does not need a Wi-Fi adapter.
+One command installs the page, the model, the library, Meshtastic and Bitchat.
 EOF
 }
 
@@ -32,13 +36,14 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --yes) YES=1; shift ;;
     --check) CHECK=1; shift ;;
+    --update) UPDATE=1; shift ;;
     --uninstall) UNINSTALL=1; shift ;;
     --help|-h) usage; exit 0 ;;
     *) die "Unknown argument: $1" ;;
   esac
 done
 
-if [[ ! -t 0 && "$YES" -ne 1 && "$CHECK" -ne 1 && "$UNINSTALL" -ne 1 ]]; then
+if [[ ! -t 0 && "$YES" -ne 1 && "$CHECK" -ne 1 && "$UNINSTALL" -ne 1 && "$UPDATE" -ne 1 ]]; then
   die "No terminal to ask questions. Pass --yes or run it in a terminal."
 fi
 
@@ -71,6 +76,9 @@ uninstall_nodo() {
     /etc/nginx/sites-available/nodo \
     /usr/local/sbin/nodo-portal.py \
     /usr/local/sbin/nodo-mesh-nodes \
+    /usr/local/sbin/nodo-mesh-ai.py \
+    /usr/local/sbin/nodo-bitchat.py \
+    /usr/local/sbin/nodo-kiosk-session \
     /usr/local/bin/pmtiles
   rm -rf /var/lib/nodo /opt/nodo /etc/nodo /run/nodo
   systemctl daemon-reload
@@ -81,6 +89,166 @@ uninstall_nodo() {
   say "The owner password lives in the browser. Clear the site data for this address, or the old lock screen remains."
   exit 0
 }
+
+copy_programs() {
+  local mesh_src="" portal_src="" ai_src="" bitchat_src=""
+  if [[ -f "${ROOT}/install/nodo-mesh-nodes.py" ]]; then mesh_src="${ROOT}/install/nodo-mesh-nodes.py"
+  elif [[ -f "${ROOT}/nodo-mesh-nodes.py" ]]; then mesh_src="${ROOT}/nodo-mesh-nodes.py"
+  else die "Missing nodo-mesh-nodes.py next to the installer."
+  fi
+  if [[ -f "${ROOT}/install/nodo-portal.py" ]]; then portal_src="${ROOT}/install/nodo-portal.py"
+  elif [[ -f "${ROOT}/nodo-portal.py" ]]; then portal_src="${ROOT}/nodo-portal.py"
+  else die "Missing nodo-portal.py next to the installer."
+  fi
+  if [[ -f "${ROOT}/install/nodo-mesh-ai.py" ]]; then ai_src="${ROOT}/install/nodo-mesh-ai.py"
+  elif [[ -f "${ROOT}/nodo-mesh-ai.py" ]]; then ai_src="${ROOT}/nodo-mesh-ai.py"
+  else die "Missing nodo-mesh-ai.py next to the installer."
+  fi
+  if [[ -f "${ROOT}/install/nodo-bitchat.py" ]]; then bitchat_src="${ROOT}/install/nodo-bitchat.py"
+  elif [[ -f "${ROOT}/nodo-bitchat.py" ]]; then bitchat_src="${ROOT}/nodo-bitchat.py"
+  else die "Missing nodo-bitchat.py next to the installer."
+  fi
+  [[ -f "${ROOT}/install/www/index.html" ]] || die "Missing install/www/index.html. That file is the console."
+  install -d -m 0755 /usr/local/sbin /var/lib/nodo/www /var/lib/nodo/chats /etc/nodo
+  install -m 0755 "$mesh_src" /usr/local/sbin/nodo-mesh-nodes
+  install -m 0755 "$portal_src" /usr/local/sbin/nodo-portal.py
+  install -m 0755 "$ai_src" /usr/local/sbin/nodo-mesh-ai.py
+  install -m 0755 "$bitchat_src" /usr/local/sbin/nodo-bitchat.py
+  install -m 0644 "${ROOT}/install/www/index.html" /var/lib/nodo/www/index.html
+  mkdir -p /var/lib/nodo/www/vendor
+  cp -a "${ROOT}/install/www/vendor/." /var/lib/nodo/www/vendor/
+  if [[ ! -f /etc/nodo/radio.json ]]; then
+    printf '%s\n' '{"meshtasticLong":"Nodo","meshtasticShort":"NOD","bitchatName":"nodo"}' > /etc/nodo/radio.json
+  fi
+}
+
+install_kiosk_unit() {
+  local browser=""
+  if command -v chromium >/dev/null 2>&1; then browser="$(command -v chromium)"
+  elif command -v chromium-browser >/dev/null 2>&1; then browser="$(command -v chromium-browser)"
+  else
+    say "warning: Chromium is not installed, so fullscreen cannot start."
+    return 0
+  fi
+  if [[ ! -x /usr/bin/cage ]]; then
+    say "warning: cage is not installed, so fullscreen cannot start."
+    return 0
+  fi
+  cat > /usr/local/sbin/nodo-kiosk-session <<EOF
+#!/bin/bash
+exec ${browser} --kiosk --ozone-platform=wayland --no-first-run --disable-translate --noerrdialogs --disable-infobars http://127.0.0.1/
+EOF
+  chmod 755 /usr/local/sbin/nodo-kiosk-session
+  cat > /etc/systemd/system/nodo-kiosk.service <<'EOF'
+[Unit]
+Description=Nodo fullscreen dashboard
+After=nginx.service
+Conflicts=getty@tty1.service
+ConditionPathExists=/etc/nodo/kiosk
+
+[Service]
+Type=simple
+TTYPath=/dev/tty1
+StandardInput=tty
+ExecStartPre=/bin/grep -qx on /etc/nodo/kiosk
+ExecStart=/usr/bin/cage -s -- /usr/local/sbin/nodo-kiosk-session
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+EOF
+}
+
+install_mesh_unit() {
+  if [[ ! -x /opt/nodo/venv/bin/python ]]; then
+    python3 -m venv /opt/nodo/venv
+    /opt/nodo/venv/bin/pip install -U pip
+  fi
+  /opt/nodo/venv/bin/pip install -q meshtastic || say "warning: the Meshtastic Python package did not install."
+  cat > /etc/systemd/system/nodo-mesh-ai.service <<'EOF'
+[Unit]
+Description=Answer /ai messages from the Meshtastic radio
+After=network.target nodo-llm.service
+
+[Service]
+Type=simple
+Environment=NODO_LLM_URL=http://127.0.0.1:8081/v1/chat/completions
+Environment=NODO_NODES=/run/nodo/nodes.json
+ExecStart=/opt/nodo/venv/bin/python /usr/local/sbin/nodo-mesh-ai.py
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  systemctl disable --now nodo-mesh.timer >/dev/null 2>&1 || true
+}
+
+install_bitchat_unit() {
+  export DEBIAN_FRONTEND=noninteractive
+  apt-get install -y ca-certificates curl build-essential pkg-config libdbus-1-dev bluez || say "warning: Bluetooth packages did not install."
+  if [[ ! -x /usr/local/bin/bitchat ]]; then
+    if ! command -v cargo >/dev/null 2>&1; then
+      curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal || true
+    fi
+    # shellcheck disable=SC1091
+    [[ -f /root/.cargo/env ]] && source /root/.cargo/env
+    if command -v cargo >/dev/null 2>&1; then
+      cargo install --git https://github.com/ShilohEye/bitchat-terminal --root /usr/local --locked \
+        || cargo install --git https://github.com/ShilohEye/bitchat-terminal --root /usr/local \
+        || say "warning: the Bitchat terminal did not compile. The rest of Nodo still works."
+    else
+      say "warning: Rust is not available, so Bitchat was not installed."
+    fi
+  fi
+  cat > /etc/systemd/system/nodo-bitchat.service <<'EOF'
+[Unit]
+Description=Bitchat terminal bridge
+After=bluetooth.target
+
+[Service]
+Type=simple
+Environment=NODO_BITCHAT=/usr/local/bin/bitchat
+Environment=NODO_LLM_URL=http://127.0.0.1:8081/v1/chat/completions
+ExecStart=/usr/bin/python3 /usr/local/sbin/nodo-bitchat.py
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  systemctl enable bluetooth.service >/dev/null 2>&1 || true
+  if [[ ! -x /usr/local/bin/bitchat ]]; then
+    say "warning: Bitchat will start after /usr/local/bin/bitchat exists. Run sudo ./install.sh --update"
+  fi
+}
+
+update_nodo() {
+  [[ "$(id -u)" -eq 0 ]] || die "Run as root: sudo ./install.sh --update"
+  copy_programs
+  install_kiosk_unit
+  install_mesh_unit
+  install_bitchat_unit
+  systemctl daemon-reload
+  systemctl enable nodo-mesh-ai.service
+  if [[ -x /usr/local/bin/bitchat ]]; then
+    systemctl enable nodo-bitchat.service
+  fi
+  systemctl restart nodo-portal.service nginx || say "warning: the page did not restart."
+  systemctl restart nodo-mesh-ai.service || say "warning: the Meshtastic listener did not restart."
+  systemctl restart nodo-bitchat.service || say "warning: Bitchat did not restart."
+  if [[ -f /etc/nodo/kiosk ]] && grep -qx on /etc/nodo/kiosk; then
+    systemctl enable nodo-kiosk.service
+    systemctl restart nodo-kiosk.service || true
+  fi
+  say "Updated. Open the same address as before. Nothing was downloaded again."
+  exit 0
+}
+
+if [[ "$UPDATE" -eq 1 ]]; then
+  update_nodo
+fi
 
 if [[ "$UNINSTALL" -eq 1 ]]; then
   uninstall_nodo
@@ -402,30 +570,7 @@ fi
 python3 -m venv /opt/nodo/venv
 /opt/nodo/venv/bin/pip install -U pip
 /opt/nodo/venv/bin/pip install meshtastic || say "warning: meshtastic Python package did not install. The map will show no nodes until it does."
-mesh_src=""
-if [[ -f "${ROOT}/install/nodo-mesh-nodes.py" ]]; then
-  mesh_src="${ROOT}/install/nodo-mesh-nodes.py"
-elif [[ -f "${ROOT}/nodo-mesh-nodes.py" ]]; then
-  mesh_src="${ROOT}/nodo-mesh-nodes.py"
-else
-  die "Missing nodo-mesh-nodes.py next to the installer."
-fi
-install -m 0755 "$mesh_src" /usr/local/sbin/nodo-mesh-nodes
-portal_src=""
-if [[ -f "${ROOT}/install/nodo-portal.py" ]]; then
-  portal_src="${ROOT}/install/nodo-portal.py"
-elif [[ -f "${ROOT}/nodo-portal.py" ]]; then
-  portal_src="${ROOT}/nodo-portal.py"
-else
-  die "Missing nodo-portal.py next to the installer."
-fi
-install -m 0755 "$portal_src" /usr/local/sbin/nodo-portal.py
-if [[ ! -f "${ROOT}/install/www/index.html" ]]; then
-  die "Missing install/www/index.html. That file is the console."
-fi
-install -m 0644 "${ROOT}/install/www/index.html" /var/lib/nodo/www/index.html
-mkdir -p /var/lib/nodo/www/vendor
-cp -a "${ROOT}/install/www/vendor/." /var/lib/nodo/www/vendor/
+copy_programs
 
 cat > /etc/nodo/nodo.env <<EOF
 NODO_CHAT_DIR=/var/lib/nodo/chats
@@ -577,10 +722,12 @@ EOF
 fi
 
 if [[ "$do_kiosk" -eq 1 ]]; then
-  "${ROOT}/install/enable-kiosk.sh" || say "warning: fullscreen did not start. Run sudo ./install/enable-kiosk.sh"
+  printf 'on\n' > /etc/nodo/kiosk
+  install_kiosk_unit
+  systemctl set-default multi-user.target
 else
   printf 'off\n' > /etc/nodo/kiosk
-  systemctl disable --now nodo-kiosk.service >/dev/null 2>&1 || true
+  install_kiosk_unit
 fi
 
 systemctl daemon-reload
@@ -589,8 +736,19 @@ systemctl enable nginx nodo-portal.service
 systemctl restart nodo-portal.service
 systemctl restart nginx
 systemctl enable --now nodo-mesh.timer
-if [[ -x "${ROOT}/install/enable-mesh-ai.sh" ]]; then
-  "${ROOT}/install/enable-mesh-ai.sh" || say "warning: /ai on the radio did not start. sudo ./install/enable-mesh-ai.sh"
+install_mesh_unit
+install_bitchat_unit
+systemctl daemon-reload
+systemctl enable nodo-mesh-ai.service
+if [[ -x /usr/local/bin/bitchat ]]; then
+  systemctl enable nodo-bitchat.service
+fi
+systemctl restart nodo-mesh-ai.service || say "warning: /ai on the radio did not start."
+systemctl restart nodo-bitchat.service || say "warning: Bitchat did not start. It needs Bluetooth and a compiled client."
+if [[ "$do_kiosk" -eq 1 ]]; then
+  systemctl enable --now nodo-kiosk.service || say "warning: fullscreen did not start."
+else
+  systemctl disable --now nodo-kiosk.service >/dev/null 2>&1 || true
 fi
 if [[ -n "$llama_bin" && -e /var/lib/nodo/models/active.gguf ]]; then
   systemctl enable nodo-llm.service
@@ -604,5 +762,6 @@ say ""
 say "Installed. The console starts at boot on port 80."
 say "From another computer open http://${primary_ip}/"
 say "The chat is the LLMs tab on that same page. Nothing is published on another port."
-say "Fullscreen at boot needs a graphical login. A server with no screen still serves the page."
+say "Messages is where Meshtastic and Bitchat names and direct messages live."
+say "A later change is sudo ./install.sh --update"
 say "iFixit and wikiHow are non-commercial. Do not sell this image while they are installed."
